@@ -1,5 +1,10 @@
 /calib_example
-/calibration_compare_output
+/calibration_compare_output*
 /data
 /jpg_output
 AGENT.md
+__pycache__/
+*.py[cod]
+.venv/
+chessboard_corners_compare.csv
+chessboard_corners_compare_result.jpg

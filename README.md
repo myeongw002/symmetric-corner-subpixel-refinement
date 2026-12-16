@@ -1,25 +1,42 @@
 # Symmetric Corner Subpixel Refinement
 
 Utilities for converting calibration images, detecting chessboard corners, and
-comparing OpenCV `cornerSubPix` results with symmetric subpixel refinement.
+reproducing/evaluating symmetric subpixel corner refinement from:
+
+- Zezhun Shi, **Accurate Checkerboard Corner Detection under Defoucs**,
+  arXiv:2410.13371v1.
+  https://arxiv.org/html/2410.13371v1
 
 ## Requirements
 
 Install the Python packages used by the scripts:
 
 ```powershell
-pip install opencv-python numpy scipy pillow
+pip install opencv-python numpy scipy pillow matplotlib
 ```
 
 ## Files
 
-- `tif_to_jpg.py`: Converts `.tif` / `.tiff` images to `.jpg`.
+- `symmetric_subpixel.py`: Proposed symmetry-based subpixel refinement (Eq. 17)
+  using properly scaled discrete gradients, bilinear interpolation, fixed-length
+  residuals, and Levenberg-Marquardt (`scipy.optimize.least_squares`).
+- `homography_subpixel.py`: Ref. [27] (Schops et al., Eq. 16) homography-based
+  symmetry refinement baseline initialized from local chessboard homographies.
 - `chessboard_corners.py`: Loads one image, detects chessboard corners, refines
-  them with OpenCV and symmetric subpixel refinement, then saves a visual check
-  image and CSV.
-- `calibration_compare.py`: Runs calibration on multiple images and compares
-  OpenCV subpixel corners against symmetric refined corners.
-- `symmetric_subpixel.py`: Reusable module for symmetric subpixel refinement.
+  them with OpenCV, Proposed (Eq. 17), and Ref. [27] (Eq. 16), then saves a
+  visual check image and CSV.
+- `calibration_compare.py`: Runs camera calibration comparison across multiple
+  views for OpenCV, Proposed, and Ref. [27], including a half-window size sweep
+  (Paper Fig. 5 / Table 2) and 2D reprojection error vector plots (Paper Fig. 6).
+- `test_refinement.py`: Unit tests covering gradient scaling, Jacobian accuracy,
+  synthetic defocused corner localization, boundary stability, and Ref. [27].
+- `tif_to_jpg.py`: Converts `.tif` / `.tiff` images to `.jpg`.
+
+## Run Unit Tests
+
+```powershell
+python -m unittest test_refinement.py -v
+```
 
 ## Convert TIFF To JPG
 
@@ -46,15 +63,14 @@ IMAGE_PATH = Path("data") / "imgs" / "leftcamera" / "Im_L_1.png"
 
 BOARD_COLS = 11
 BOARD_ROWS = 7
-
 RESIZE_SCALE = 1.0
-
-OUTPUT_IMAGE_PATH = Path("chessboard_corners_compare_result.jpg")
-OUTPUT_CSV_PATH = Path("chessboard_corners_compare.csv")
+HALF_WINDOW = 7
 ```
 
 `BOARD_COLS` and `BOARD_ROWS` are the number of inner chessboard corners, not
-the number of squares.
+the number of squares. `HALF_WINDOW` sets the shared half window width for all
+methods (full window width is `2 * HALF_WINDOW + 1`; OpenCV `cornerSubPix`
+`winSize` is also a half-window size).
 
 Run:
 
@@ -70,10 +86,10 @@ Outputs:
 Visualization legend:
 
 - Green dot: OpenCV `cornerSubPix`
-- Red dot: symmetric refinement
+- Red dot: Proposed symmetric refinement (Eq. 17)
 - Yellow line: displacement between the two points
 
-## Calibration Comparison
+## Calibration Comparison & Paper Experiments
 
 Edit the user settings at the top of `calibration_compare.py`:
 
@@ -88,60 +104,17 @@ SQUARE_SIZE = 1.0
 DETECT_SCALE = 1.0
 OUTPUT_DIR = Path("calibration_compare_output")
 INITIAL_DETECTOR = "classic"
-```
 
-`CALIB_FLAGS` controls the OpenCV `cv2.calibrateCamera` model and constraints.
-Start with:
-
-```python
+HALF_WINDOW = 7
+RUN_WINDOW_SWEEP = True
+WINDOW_SWEEP_HALF_SIZES = list(range(3, 11))
+RUN_REF27_BASELINE = True
 CALIB_FLAGS = 0
 ```
 
-Common examples:
-
-```python
-# Use the default 5-coefficient distortion model:
-# k1, k2, p1, p2, k3
-CALIB_FLAGS = 0
-
-# Use the rational distortion model:
-# k1, k2, p1, p2, k3, k4, k5, k6
-CALIB_FLAGS = cv2.CALIB_RATIONAL_MODEL
-
-# Ignore tangential distortion:
-# p1 = p2 = 0
-CALIB_FLAGS = cv2.CALIB_ZERO_TANGENT_DIST
-
-# Fix k3 to zero during optimization:
-CALIB_FLAGS = cv2.CALIB_FIX_K3
-
-# Combine multiple flags:
-CALIB_FLAGS = (
-    cv2.CALIB_RATIONAL_MODEL
-    | cv2.CALIB_ZERO_TANGENT_DIST
-    | cv2.CALIB_FIX_K3
-)
-```
-
-Useful `calibrateCamera` flags:
-
-- `cv2.CALIB_USE_INTRINSIC_GUESS`: start from a provided camera matrix and
-  distortion coefficients.
-- `cv2.CALIB_FIX_PRINCIPAL_POINT`: keep `cx`, `cy` fixed.
-- `cv2.CALIB_FIX_FOCAL_LENGTH`: keep `fx`, `fy` fixed.
-- `cv2.CALIB_FIX_ASPECT_RATIO`: keep the `fx / fy` ratio fixed.
-- `cv2.CALIB_ZERO_TANGENT_DIST`: set `p1`, `p2` to zero and keep them fixed.
-- `cv2.CALIB_FIX_K1` ... `cv2.CALIB_FIX_K6`: keep selected radial distortion
-  coefficients fixed.
-- `cv2.CALIB_RATIONAL_MODEL`: enable `k4`, `k5`, `k6`.
-- `cv2.CALIB_THIN_PRISM_MODEL`: enable `s1`, `s2`, `s3`, `s4`.
-- `cv2.CALIB_FIX_S1_S2_S3_S4`: keep thin prism coefficients fixed.
-- `cv2.CALIB_TILTED_MODEL`: enable tilted sensor coefficients `tauX`, `tauY`.
-- `cv2.CALIB_FIX_TAUX_TAUY`: keep tilted sensor coefficients fixed.
-- `cv2.CALIB_USE_QR`: use QR decomposition instead of SVD. Faster, but
-  potentially less precise.
-- `cv2.CALIB_USE_LU`: use LU decomposition instead of SVD. Faster, but
-  potentially less stable.
+`CALIB_FLAGS = 0` matches Paper Section 4.1 (OpenCV default: Zhang
+initialization, 5-parameter Brown-Conrady distortion `k1, k2, p1, p2, k3`, and
+up to 30 LM iterations).
 
 Run:
 
@@ -149,17 +122,18 @@ Run:
 python calibration_compare.py
 ```
 
-Outputs are saved under `calibration_compare_output`:
+Outputs saved under `calibration_compare_output`:
 
-- `calibration_summary.csv`
-- `per_view_errors.csv`
-- `corner_displacements.csv`
-- `visual_check\*_compare.jpg`
+- `calibration_summary.csv`: Single-window (`HALF_WINDOW`) calibration summary
+- `per_view_errors.csv`: Per-view mean reprojection errors
+- `corner_displacements.csv`: Per-corner displacements and LM diagnostics
+- `visual_check/*_compare.jpg`: Visual corner comparison per image
+- `window_sweep_summary.csv`: Metrics for `half_window = 3..10`
+- `optimal_window_table2.csv`: Optimal-window summary (Paper Table 2 style)
+- `window_sweep_fig5.png`: Reprojection error vs half-window plot (Paper Fig. 5)
+- `reprojection_error_vectors_fig6.png`: 2D reprojection error vectors by view (Paper Fig. 6)
 
 ## Symmetric Subpixel Module
-
-The symmetric refinement logic is implemented in `symmetric_subpixel.py`.
-Configure it with `SymmetricRefineConfig`:
 
 ```python
 from symmetric_subpixel import SymmetricRefineConfig, refine_symmetric_subpixel
@@ -167,12 +141,13 @@ from symmetric_subpixel import SymmetricRefineConfig, refine_symmetric_subpixel
 config = SymmetricRefineConfig(
     half_window=7.0,
     num_samples=256,
-    min_radius=0.75,
+    min_radius=0.0,
     rng_seed=0,
-    max_iter=80,
+    max_nfev=80,
     eps=1e-5,
     max_displacement=1.0,
-    use_smoothed_gradient=True,
+    gradient_method="central",
+    use_smoothed_gradient=False,
 )
 
 symmetric_corners, infos = refine_symmetric_subpixel(
@@ -182,31 +157,13 @@ symmetric_corners, infos = refine_symmetric_subpixel(
 )
 ```
 
-The refinement minimizes the intensity symmetry residual around each corner:
+Key implementation details aligned with the paper:
 
-```text
-I(q + delta) - I(q - delta)
-```
-
-If a refined point moves farther than `max_displacement`, the result is rejected
-and the initial point is kept.
-
-## Reference
-
-The symmetric subpixel refinement implementation was written with reference to:
-
-- Zezhun Shi, **Accurate Checkerboard Corner Detection under Defoucs**,
-  arXiv:2410.13371v1.
-  https://arxiv.org/html/2410.13371v1
-
-In particular, the module follows the paper's symmetry-based refinement idea:
-sample subpixel offsets around a checkerboard corner and optimize the corner
-position so that symmetric intensity pairs have minimal difference.
-
-## Notes
-
-- Start symmetric refinement from OpenCV `cornerSubPix` results for stability.
-- If chessboard detection fails, check `BOARD_COLS`, `BOARD_ROWS`, image path,
-  and `DETECT_SCALE`.
-- `DETECT_SCALE` can help when full-resolution detection is difficult. Detected
-  corners are scaled back before final refinement in `calibration_compare.py`.
+- Minimizes `sum_i (I(q + delta_i) - I(q - delta_i))^2` (Eq. 17) via LM.
+- Computes properly scaled discrete gradients (`central` = `(I[x+1]-I[x-1])/2`,
+  or normalized 3x3 `sobel` with `scale=1/8`) and bilinearly interpolates them
+  for the analytical Jacobian.
+- Fixes valid sample offsets per corner before LM so the residual vector length
+  remains constant even near image boundaries.
+- Rejects and keeps the initial corner if refinement moves farther than
+  `max_displacement`, recording `reject_reason` in `SymmetricRefineInfo`.
